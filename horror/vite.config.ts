@@ -1,0 +1,2 @@
+import { defineConfig } from 'vitest/config';
+export default defineConfig({ plugins: [{ name: 'plain-tags', transformIndexHtml: { order: 'post', handler: h => h.replace(/ crossorigin/g, '') } }], base: './', build: { rollupOptions: { output: { entryFileNames: 'assets/game.js', assetFileNames: 'assets/[name][extname]' } }, outDir: 'dist', emptyOutDir: true, target: 'es2022', chunkSizeWarningLimit: 2000, assetsInlineLimit: 0, modulePreload: { polyfill: false } }, test: { include: ['tests/**/*.test.ts'] } });

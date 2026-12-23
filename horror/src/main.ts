@@ -1,0 +1,58 @@
+import { Sim, noInput, NOTES } from './game/sim';
+import { View, Q } from './render/view';
+import { Sound } from './audio/audio';
+import { Controls } from './ui/input';
+import { LAMPS } from './level/plan';
+const $ = <T extends HTMLElement = HTMLElement>(q: string) => document.querySelector(q) as T; const show = (e: HTMLElement, v: boolean) => { e.hidden = !v; };
+const mem = { get<T>(k: string, d: T): T { try { const v = localStorage.getItem('six.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } }, set(k: string, v: unknown) { try { localStorage.setItem('six.' + k, JSON.stringify(v)); } catch { /* приватный режим */ } } };
+const coarse = matchMedia('(pointer: coarse)').matches, opt = { vol: mem.get('vol', .8), sens: mem.get('sens', 1), q: mem.get<keyof typeof Q>('q', coarse ? 'phone' : 'high'), soft: mem.get('soft', matchMedia('(prefers-reduced-motion: reduce)').matches) };
+const view = new View($<HTMLCanvasElement>('#c')), snd = new Sound(), ctl = new Controls($('#touch'), $('#joy'), $('#joy i')); let sim = new Sim(), mode: 'load' | 'title' | 'play' | 'pause' | 'over' = 'load', last = performance.now(), acc = 0, subT = 0, dead = 0, started = false; let prev = { x: 0, z: 0, eye: 1.6, yaw: 0, pitch: 0 };
+const pose = () => ({ x: sim.p.x, z: sim.p.z, eye: sim.p.eye, yaw: sim.p.yaw, pitch: sim.p.pitch });
+function titleScene() { sim = new Sim(); Object.assign(sim.p, { x: 27.2, z: 1.75, yaw: Math.PI / 2 + .13, pitch: .01, eye: 1.45, light: false }); for (const l of LAMPS) sim.lamps[l.id] = 'off'; sim.lamps.h21 = 'on'; sim.lamps.h15 = 'flick'; Object.assign(sim.m, { mode: 'puppet', x: 19.6, z: 1.45, yaw: Math.PI / 2, vis: true, pose: 'stand' }); prev = pose(); view.snapLag(sim.p.yaw, 0); view.dark = 0; }
+function setMode(m: typeof mode) { mode = m; show($('#title'), m === 'title' || m === 'load'); show($('#menu'), m === 'pause'); show($('#hud'), m === 'play' || m === 'pause'); ctl.on = m === 'play'; ctl.clear(); $('#bCrouch').classList.remove('on'); if (m === 'play') { ctl.grab(); snd.ctx?.resume(); } else ctl.release(); if (m === 'pause') snd.ctx?.suspend(); }
+function sub(t: string, d: number) { const e = $('#sub'); e.textContent = t; e.classList.add('on'); subT = d; }
+async function begin(save: string | null) {
+  $('#go').textContent = 'Готовлю звук'; ($('#go') as HTMLButtonElement).disabled = true; try { await snd.start(); snd.volume(opt.vol); } catch (e) { console.warn('Без звука', e); } if (coarse) document.documentElement.requestFullscreen?.().catch(() => { /* iPhone не умеет */ }); $('#go').textContent = 'Начать'; ($('#go') as HTMLButtonElement).disabled = false;
+  sim = new Sim(Date.now() | 0); dead = 0; if (save) { sim.restore(save); sim.save = save; } else { sim.p.light = false; } prev = pose(); view.snapLag(sim.p.yaw, 0); view.dark = 1; setMode('play'); started = true; await new Promise(r => setTimeout(r, 500)); view.dark = 0;
+  if (!save) { snd.play('door_slam', .9, 4.5, 1.2, -8.3); view.shake = .4; sub('Дверь захлопнулась за спиной.', 3.5); setTimeout(() => ctl.touch && sim.p.light ? 0 : sub(ctl.touch ? 'Включи фонарик кнопкой справа.' : 'Включи фонарик: F. Идти: WASD. Бежать: Shift. Действие: E или щелчок.', 7), 4200); }
+}
+function card(h: string, p: string, b: string, f: () => void) { const c = $('#card'); c.querySelector('h2')!.textContent = h; c.querySelector('p')!.textContent = p; const q = c.querySelector('button')!; q.textContent = b; q.onclick = () => { show(c, false); f(); }; show(c, true); ctl.on = false; ctl.release(); setTimeout(() => q.focus({ preventScroll: true }), 50); }
+function closeNote() { sim.closeNote(); show($('#note'), false); ctl.on = true; ctl.clear(); ctl.grab(); snd.play('paper', .4); }
+function events() {
+  for (const e of sim.ev) switch (e.k) {
+    case 'snd': { const far = e.x !== undefined && e.z !== undefined && Math.hypot(e.x - sim.p.x, e.z - sim.p.z) > 1.6 && !sim.sees(sim.p.x, sim.p.z, e.x, e.z); snd.play(e.n, e.v ?? 1, e.x, e.y, e.z, e.rate ?? 1, far); break; }
+    case 'say': sub(e.t, e.d ?? 4); break; case 'shake': view.shake = Math.max(view.shake, e.v); break; case 'flash': view.flash = Math.max(view.flash, e.v); break; case 'hurt': view.hurt = 1; break; case 'scare': snd.duck(); break; case 'save': mem.set('save', sim.save); break;
+    case 'note': { const n = NOTES[e.id], el = $('#note'); el.querySelector('h2')!.textContent = n.t; el.querySelector('p')!.textContent = n.p; el.querySelector('article')!.scrollTop = 0; show(el, true); ctl.release(); ctl.on = false; break; }
+    case 'dead': dead++; view.dark = 1; setTimeout(() => card(dead > 2 ? 'Снова шесть' : 'Он досчитал', ['Свет выдаёт тебя дальше, чем шаги. Гаси фонарик, когда он рядом.', 'Он теряет след за закрытой дверью. Захлопывай их за собой.', 'Прячься, пока он тебя не видит. Из шкафа на его глазах он вытащит.'][(dead - 1) % 3], 'Очнуться', () => { sim.restore(); prev = pose(); view.snapLag(sim.p.yaw, 0); view.dark = 0; view.hurt = 0; show($('#note'), false); ctl.on = true; ctl.clear(); ctl.grab(); }), 900); break;
+    case 'end': view.dark = 1; mem.set('save', null); setTimeout(() => { setMode('over'); card('Счёт сошёлся', `В личном деле № 6 появилась фотография.\n\nВремя: ${Math.max(1, Math.round(sim.t / 60))} мин. Попыток: ${dead + 1}.`, 'В главное меню', toTitle); }, 2600); break;
+    case 'pop': case undefined: break;
+  } sim.ev = [];
+}
+function toTitle() { titleScene(); setMode('title'); show($('#cont'), !!mem.get('save', null)); $('#title').classList.remove('wait'); }
+let slow = 0, frames = 0, tick = 0; function adapt(ms: number) { frames++; slow += ms; if (frames < 80) return; const a = slow / frames; frames = slow = 0; const o = view.scale; if (a > 21 && o > .55) view.scale = Math.max(.55, o * .86); else if (a < 13 && o < 1 && ++tick > 4) { tick = 0; view.scale = Math.min(1, o * 1.1); } if (view.scale !== o) view.resize(innerWidth, innerHeight); }
+function hud() {
+  $('#hud').classList.toggle('cine', !!sim.cam || sim.p.dead);
+  const p = sim.p, f = p.hidden ? { n: sim.lock ? 'Не дыши' : 'Выйти' } : sim.lock ? null : sim.focus; const key = ctl.touch ? '' : 'E  '; const h = $('#hint'), t = f ? (p.hidden && sim.lock ? '' : key) + f.n : ''; if (h.textContent !== t) h.textContent = t; $('#dot').classList.toggle('on', !!f && !p.hidden); $('#bUse').classList.toggle('hot', !!f); const g = $('#goal'), o = sim.objective() + (sim.flags.lift && sim.lift.t > 0 ? `: ${Math.ceil(sim.lift.t)} с` : ''); if (g.textContent !== o) g.textContent = o;
+  const b = $('#bat'); (b.firstElementChild as HTMLElement).style.width = `${p.bat * 100}%`; b.classList.toggle('low', p.bat < .2); const s = $('#stam'); s.classList.toggle('on', p.stam < .98); (s.firstElementChild as HTMLElement).style.width = `${p.stam * 100}%`;
+}
+function loop(now: number) {
+  requestAnimationFrame(loop); const ms = now - last, dt = Math.min(.1, ms / 1000); last = now; if (mode === 'load' || document.hidden) return; if (mode === 'pause') return; if (ms < 200) adapt(ms); const H = 1 / 60;
+  if (mode === 'play') { acc += dt; const inp = ctl.read(); let n = 0; while (acc >= H && n < 6) { prev = pose(); sim.step(H, inp); inp.dyaw = inp.dpitch = 0; acc -= H; n++; ctl.done(); } if (n === 6) acc = 0; if (!n) { sim.p.yaw += sim.cam ? 0 : inp.dyaw; sim.p.pitch += sim.cam ? 0 : inp.dpitch; } events(); hud(); if (subT > 0 && (subT -= dt) <= 0) $('#sub').classList.remove('on'); }
+  const a = mode === 'play' ? acc / H : 1, c = pose(), mix = (u: number, v: number) => Math.abs(v - u) > .8 ? v : u + (v - u) * a; view.frame(dt, sim, { x: mix(prev.x, c.x), z: mix(prev.z, c.z), eye: mix(prev.eye, c.eye), yaw: c.yaw, pitch: c.pitch });
+  if (mode === 'play') { (snd as unknown as { lamps: unknown }).lamps = Object.entries(view.lv.lamps).filter(([i, l]) => !l.red && sim.lamps[i] !== 'off').map(([, l]) => ({ x: l.x, z: l.z, on: true })); }
+  if (snd.ready && mode === 'play') { const q = view.cam.matrixWorld.elements; snd.update(dt, sim, { x: view.cam.position.x, y: view.cam.position.y, z: view.cam.position.z, fx: -q[8], fy: -q[9], fz: -q[10] }); }
+}
+const apply = () => { snd.volume(opt.vol); ctl.sens = opt.sens; view.soft = opt.soft; if (view.q !== opt.q) { view.q = opt.q; view.scale = 1; if (view.lv) { view.shadow(); view.resize(innerWidth, innerHeight); } } for (const [k, v] of Object.entries(opt)) mem.set(k, v); };
+let fromTitle = false; const menu = (t: boolean) => { fromTitle = t; $('#menu h2').textContent = t ? 'Настройки' : 'Пауза'; show($('#quit'), !t); $('#back').textContent = t ? 'Готово' : 'Продолжить'; $('#keys').textContent = ctl.touch ? 'Слева движение, отведи палец дальше круга вперёд, чтобы бежать. Справа обзор.' : 'WASD движение, мышь обзор, Shift бег, Ctrl или C присесть, F фонарик, E действие.'; if (t) { show($('#menu'), true); } else setMode('pause'); };
+ctl.onPause = () => { if (mode === 'play' && !sim.reading && !sim.p.dead) menu(false); };
+$('#pause').addEventListener('click', () => ctl.onPause()); $('#back').addEventListener('click', () => { if (fromTitle) show($('#menu'), false); else setMode('play'); }); $('#quit').addEventListener('click', toTitle); $('#set').addEventListener('click', () => menu(true)); $('#go').addEventListener('click', () => begin(null)); $('#cont').addEventListener('click', () => begin(mem.get<string | null>('save', null))); $('#note .b').addEventListener('click', closeNote);
+addEventListener('keydown', e => { if (!$('#note').hidden && ['KeyE', 'Escape', 'Enter', 'Space'].includes(e.code) && !e.repeat) { e.preventDefault(); closeNote(); } }); ctl.bind($('#bUse'), 'use'); ctl.bind($('#bLight'), 'light'); $('#bCrouch').addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); ctl.crouch = !ctl.crouch; $('#bCrouch').classList.toggle('on', ctl.crouch); }); if (coarse) document.body.classList.add('touch'); addEventListener('touchstart', () => document.body.classList.add('touch'), { once: true });
+const bindO = (q: string, k: 'vol' | 'sens') => { const e = $<HTMLInputElement>(q); e.value = String(opt[k]); e.addEventListener('input', () => { opt[k] = +e.value; apply(); }); }; bindO('#oVol', 'vol'); bindO('#oSens', 'sens'); const oq = $<HTMLSelectElement>('#oQ'), os = $<HTMLInputElement>('#oSoft'); oq.value = opt.q; os.checked = opt.soft; oq.addEventListener('change', () => { opt.q = oq.value as keyof typeof Q; apply(); }); os.addEventListener('change', () => { opt.soft = os.checked; apply(); });
+addEventListener('resize', () => view.resize(innerWidth, innerHeight)); document.addEventListener('visibilitychange', () => { if (document.hidden) ctl.onPause(); last = performance.now(); });
+(async () => {
+  $('#title').classList.add('wait'); view.q = opt.q; view.soft = opt.soft; ctl.sens = opt.sens; const bar = $('#load b'), txt = $('#load span'), on = () => { bar.style.width = `${100 * (view.lib.loaded + snd.loaded) / (view.lib.total + snd.total)}%`; };
+  try { await Promise.all([view.load('./assets/', on), snd.fetch('./assets/', on)]); txt.textContent = 'Гашу свет'; await new Promise(r => setTimeout(r, 30)); view.build(); view.resize(innerWidth, innerHeight); titleScene(); await view.warm(); } catch (e) { console.error(e); txt.textContent = 'Не загрузилось. Проверь интернет и обнови страницу.'; return; }
+  show($('#load'), false); show($('#title nav'), true); toTitle(); requestAnimationFrame(loop);
+})();
+window.addEventListener('beforeunload', () => { if (started) mem.set('save', mem.get('save', null)); });
+(window as unknown as { __g: unknown }).__g = { get sim() { return sim; }, set sim(s: Sim) { sim = s; }, view, snd, ctl, begin, noInput, events, get mode() { return mode; }, pose, setPrev() { prev = pose(); } };

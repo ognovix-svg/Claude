@@ -1,0 +1,57 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Шестое отделение</title>
+<meta name="claude:search" content="Трёхмерный хоррор от первого лица в браузере. Ночь в закрытом санатории: ходишь с фонариком, ищешь ключи и предохранители, прячешься от высокого безликого санитара и ждёшь лифт. Есть скримеры и мигающий свет. Survival horror, управление с телефона и компьютера.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#050607">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Marck+Script&family=PT+Sans+Narrow:wght@400;700&display=swap">
+<link rel="stylesheet" href="./src/ui/style.css">
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="touch"></div>
+<div id="hud" hidden>
+  <i id="dot"></i>
+  <p id="goal"></p>
+  <p id="hint"></p>
+  <p id="sub" aria-live="polite"></p>
+  <div id="bat" aria-label="Заряд фонарика"><b></b></div>
+  <div id="stam"><b></b></div>
+  <button id="pause" aria-label="Пауза"><svg viewBox="0 0 24 24"><path d="M8 5v14M16 5v14"/></svg></button>
+  <div id="joy"><i></i></div>
+  <div id="btns">
+    <button id="bCrouch" aria-label="Присесть"><svg viewBox="0 0 24 24"><path d="M12 4v11M6.5 10.5 12 16l5.500-5.500M5 20h14"/></svg></button>
+    <button id="bLight" aria-label="Фонарик"><svg viewBox="0 0 24 24"><path d="M7 3.500h10V7l-2 3v9a1.500 1.500 0 0 1-1.500 1.500h-3A1.500 1.500 0 0 1 9 19v-9L7 7zM7 7h10M12 12.500v2.500"/></svg></button>
+    <button id="bUse" aria-label="Действие"><svg viewBox="0 0 24 24"><path d="M8 13V6.500a1.500 1.500 0 0 1 3 0V11m0-5.500a1.500 1.500 0 0 1 3 0V11m0-4a1.500 1.500 0 0 1 3 0v7c0 4-2 6.500-5.500 6.500-3 0-4.500-1.500-6-4.500L4 13.500c1-1 2.500-.5 4 1.500"/></svg></button>
+  </div>
+</div>
+<section id="note" hidden><article><h2></h2><p></p></article><button class="b">Закрыть</button></section>
+<section id="title">
+  <div>
+    <h1>Шестое<br>отделение</h1>
+    <p class="lead">Закрытый санаторий. Три часа ночи. Ты приехал забрать одну папку.</p>
+    <div id="load"><b></b><span>Загрузка</span></div>
+    <nav hidden><button class="b main" id="go">Начать</button><button class="b" id="cont" hidden>Продолжить</button><button class="b" id="set">Настройки</button></nav>
+    <p class="warn">Внутри скримеры, громкие звуки и мигающий свет. Если вспышки тебе опасны, ослабь их в настройках. Лучше в наушниках и в темноте.</p>
+  </div>
+</section>
+<section id="menu" hidden>
+  <div>
+    <h2>Пауза</h2>
+    <label>Громкость <input id="oVol" type="range" min="0" max="1" step="0.05"></label>
+    <label>Скорость обзора <input id="oSens" type="range" min="0.4" max="2.2" step="0.1"></label>
+    <label>Качество <select id="oQ"><option value="phone">Телефон</option><option value="high">Высокое</option></select></label>
+    <label>Ослабить вспышки <input id="oSoft" type="checkbox"></label>
+    <p id="keys"></p>
+    <div class="row"><button class="b main" id="back">Продолжить</button><button class="b" id="quit">В главное меню</button></div>
+  </div>
+</section>
+<section id="card" hidden><div><h2></h2><p></p><button class="b main"></button></div></section>
+<div id="turn">Поверни телефон горизонтально</div>
+<script type="module" src="./src/main.ts"></script>
+</body>
+</html>
