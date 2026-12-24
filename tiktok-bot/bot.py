@@ -1,118 +1,157 @@
-"""Telegram-бот: видит ссылку на TikTok и присылает видео в тот же чат."""
+"""Telegram-бот: видит ссылку и присылает видео, фото или музыку в тот же чат."""
 
 import asyncio
 import logging
 import os
-import re
 import tempfile
-from dataclasses import dataclass
+import time
+from collections import OrderedDict
 from pathlib import Path
 
-import yt_dlp
 from aiogram import Bot, Dispatcher, F, Router
 from aiogram.enums import ChatAction, ChatType
 from aiogram.filters import CommandStart
-from aiogram.types import FSInputFile, Message
+from aiogram.types import FSInputFile, InputMediaPhoto, InputMediaVideo, Message
+
+import media
+from media import Item, MediaError, Request
 
 log = logging.getLogger("tiktok-bot")
 
-# Обычный Bot API принимает от бота файлы до 50 МБ; берём с запасом.
-MAX_BYTES = 49 * 1024 * 1024
-MAX_LINKS_PER_MESSAGE = 5
-MAX_PARALLEL_DOWNLOADS = 3
+MAX_PARALLEL_DOWNLOADS = 5
+ALBUM_SIZE = 10  # больше Telegram не принимает
+CACHE_SIZE = 5000
 
-TIKTOK_LINK = re.compile(
-    r"(?<![\w.@/-])(?:https?://)?((?:www\.|m\.|vm\.|vt\.)?tiktok\.com/[^\s<>\"']+)",
-    re.IGNORECASE,
-)
+HELP = """Пришлите ссылку, и я отправлю медиа сюда:
+• TikTok: видео и фото-карусели
+• Instagram: Reels и посты
+• YouTube Shorts
+• Twitter (X)
 
-
-class TooLarge(Exception):
-    pass
-
-
-@dataclass
-class Video:
-    path: Path
-    width: int | None
-    height: int | None
-    duration: int | None
-
-
-def extract_links(message: Message) -> list[str]:
-    """Ссылки на TikTok из текста, подписи и скрытых гиперссылок, без повторов."""
-    text = message.text or message.caption or ""
-    entities = message.entities or message.caption_entities or []
-    sources = [text, *(e.url for e in entities if e.url)]
-    links = [
-        "https://" + match.rstrip(".,;:!?)]}»")
-        for source in sources
-        for match in TIKTOK_LINK.findall(source)
-    ]
-    return list(dict.fromkeys(links))[:MAX_LINKS_PER_MESSAGE]
-
-
-def download(url: str, folder: str) -> Video:
-    """Скачивает видео в folder. Блокирующая: вызывать в отдельном потоке."""
-    options = {
-        "outtmpl": f"{folder}/%(id)s.%(ext)s",
-        "format": f"b[filesize<?{MAX_BYTES}]/b",
-        # H.264 играет в Telegram на любых устройствах, H.265 — нет.
-        "format_sort": ["vcodec:h264"],
-        "max_filesize": MAX_BYTES,
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        "noprogress": True,
-        "socket_timeout": 20,
-        "retries": 3,
-    }
-    with yt_dlp.YoutubeDL(options) as ydl:
-        info = ydl.extract_info(url, download=True)
-
-    # Если файл больше max_filesize, yt-dlp молча его пропускает.
-    files = [p for p in Path(folder).iterdir() if p.suffix != ".part"]
-    if not files or files[0].stat().st_size > MAX_BYTES:
-        raise TooLarge(url)
-    duration = info.get("duration")
-    return Video(
-        path=files[0],
-        width=info.get("width"),
-        height=info.get("height"),
-        duration=int(duration) if duration else None,
-    )
-
+После ссылки можно добавить:
+• номер, чтобы получить одно фото из карусели: ссылка 3
+• mp3, чтобы получить только звук: ссылка mp3"""
 
 router = Router()
 slots = asyncio.Semaphore(MAX_PARALLEL_DOWNLOADS)
+# Telegram хранит отправленные файлы, поэтому повторную ссылку шлём мгновенно.
+cache: OrderedDict[Request, list[Item]] = OrderedDict()
+
+
+def find_requests(message: Message) -> list[Request]:
+    entities = message.entities or message.caption_entities or []
+    return media.find_requests(
+        message.text or message.caption or "", [e.url for e in entities if e.url])
 
 
 @router.message(CommandStart())
 async def start(message: Message) -> None:
-    await message.answer("Пришлите ссылку на TikTok, и я отправлю видео сюда.")
+    await message.answer(HELP)
 
 
-@router.message(F.func(extract_links).as_("links"))
-@router.channel_post(F.func(extract_links).as_("links"))
-async def send_videos(message: Message, bot: Bot, links: list[str]) -> None:
-    for url in links:
+@router.message(F.func(find_requests).as_("requests"))
+@router.channel_post(F.func(find_requests).as_("requests"))
+async def handle(message: Message, bot: Bot, requests: list[Request]) -> None:
+    for request in requests:
         try:
-            async with slots:
-                await bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
-                with tempfile.TemporaryDirectory() as folder:
-                    video = await asyncio.to_thread(download, url, folder)
-                    await message.reply_video(
-                        FSInputFile(video.path),
-                        width=video.width,
-                        height=video.height,
-                        duration=video.duration,
-                        supports_streaming=True,
-                    )
-        except TooLarge:
-            await report(message, "Видео больше 50 МБ, Telegram не даёт боту его отправить.")
+            await process(message, bot, request)
+        except MediaError as error:
+            await report(message, str(error))
         except Exception:
-            log.exception("Не удалось отправить %s", url)
-            await report(message, "Не получилось скачать. Возможно, видео закрыто, удалено или это фото.")
+            log.exception("Не удалось обработать %s", request.url)
+            await report(message, "Что-то пошло не так, попробуйте позже.")
+
+
+async def process(message: Message, bot: Bot, request: Request) -> None:
+    started = time.monotonic()
+    if cached := cache.get(request):
+        cache.move_to_end(request)
+        try:
+            await send(message, cached)
+            log.info("%s: из кэша за %.1f с", request.url, time.monotonic() - started)
+            return
+        except Exception:
+            log.exception("Кэш не сработал, скачиваю заново: %s", request.url)
+            cache.pop(request, None)
+
+    async with slots:
+        await bot.send_chat_action(message.chat.id, ChatAction.UPLOAD_VIDEO)
+        with tempfile.TemporaryDirectory() as folder:
+            items = await asyncio.to_thread(media.fetch, request, Path(folder))
+            downloaded = time.monotonic()
+            sent = await send(message, items)
+    log.info("%s: скачано за %.1f с, отправлено за %.1f с",
+             request.url, downloaded - started, time.monotonic() - downloaded)
+
+    uploaded = [item for m in sent if (item := uploaded_item(m))]
+    if len(uploaded) == len(items):
+        cache[request] = uploaded
+        if len(cache) > CACHE_SIZE:
+            cache.popitem(last=False)
+
+
+async def send(message: Message, items: list[Item]) -> list[Message]:
+    sent = []
+    for group in albums([i for i in items if i.kind != "audio"]):
+        if len(group) == 1:
+            sent.append(await send_one(message, group[0]))
+        else:
+            sent += await message.reply_media_group([album_part(i) for i in group])
+    for item in items:
+        if item.kind == "audio":
+            sent.append(await send_one(message, item))
+    return sent
+
+
+def albums(items: list[Item]) -> list[list[Item]]:
+    """Делит файлы на альбомы: до 10 штук и до 50 МБ в одном запросе."""
+    groups: list[list[Item]] = []
+    for item in items:
+        last = groups[-1] if groups else None
+        if last and len(last) < ALBUM_SIZE and sum(i.size for i in last) + item.size <= media.MAX_BYTES:
+            last.append(item)
+        else:
+            groups.append([item])
+    return groups
+
+
+def source(item: Item) -> str | FSInputFile:
+    return item.file_id or FSInputFile(item.path)
+
+
+def video_options(item: Item) -> dict:
+    return dict(width=item.width, height=item.height, duration=item.duration, supports_streaming=True)
+
+
+def album_part(item: Item) -> InputMediaPhoto | InputMediaVideo:
+    if item.kind == "photo":
+        return InputMediaPhoto(media=source(item))
+    return InputMediaVideo(media=source(item), **video_options(item))
+
+
+async def send_one(message: Message, item: Item) -> Message:
+    if item.kind == "photo":
+        return await message.reply_photo(source(item))
+    if item.kind == "audio":
+        return await message.reply_audio(source(item), duration=item.duration)
+    if item.kind == "animation":
+        return await message.reply_animation(source(item))
+    return await message.reply_video(source(item), **video_options(item))
+
+
+def uploaded_item(message: Message) -> Item | None:
+    # Видео без звука Telegram превращает в animation (GIF).
+    if message.animation:
+        return Item("animation", file_id=message.animation.file_id)
+    if message.video:
+        video = message.video
+        return Item("video", file_id=video.file_id, width=video.width,
+                    height=video.height, duration=video.duration)
+    if message.photo:
+        return Item("photo", file_id=message.photo[-1].file_id)
+    if message.audio:
+        return Item("audio", file_id=message.audio.file_id, duration=message.audio.duration)
+    return None
 
 
 async def report(message: Message, text: str) -> None:
